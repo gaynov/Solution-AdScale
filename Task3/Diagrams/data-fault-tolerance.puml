@@ -1,0 +1,54 @@
+@startuml Fault-Tolerance
+!theme plain
+title Отказоустойчивость данных (RPO/RTO и Бэкапы)
+
+package "PostgreSQL (Campaign & Financial)" {
+    database "PG Master\n(RPO: 0, RTO: 15m)" as PGMaster
+    database "PG Standby\n(Multi-AZ)" as PGStandby
+    storage "S3 Bucket\n(Daily Full + WAL)" as S3
+    
+    PGMaster -right-> PGStandby : Sync/Async Replication
+    PGMaster -down-> S3 : WAL Archiving (PITR)
+}
+
+package "Kafka (Event Bus)" {
+    queue "Kafka Broker 1" as K1
+    queue "Kafka Broker 2" as K2
+    queue "Kafka Broker 3" as K3
+    
+    K1 <--> K2 : RF=3, acks=all
+    K2 <--> K3
+    K1 <--> K3
+}
+
+package "Redis (Read Model)" {
+    database "Redis Master\n(RPO: N/A, RTO: 5m)" as RMaster
+    database "Redis Replica" as RReplica
+    
+    RMaster -right-> RReplica : HA Replication
+}
+
+package "OLAP (Statistics & Analytics)" {
+    database "ClickHouse Shard 1\n(Replica 1)" as CH1
+    database "ClickHouse Shard 1\n(Replica 2)" as CH2
+    storage "S3 Bucket\n(Daily Snapshots)" as S3OLAP
+    
+    CH1 <--> CH2 : Репликация данных
+    CH1 -down-> S3OLAP : Снапшоты
+}
+
+note bottom of PGMaster
+  Restore-drills: раз в квартал
+  PITR: до 30 дней
+end note
+
+note bottom of RMaster
+  Не требует бэкапов!
+  При сбое: пересборка из PG/Kafka
+end note
+
+note bottom of K1
+  Запрет Unclean Leader Election
+  Retention: 7-30 дней
+end note
+@enduml

@@ -1,0 +1,45 @@
+@startuml Database-Strategy
+!theme plain
+skinparam componentStyle rectangle
+
+title Стратегия данных (Polyglot Persistence)
+
+package "Управленческая плоскость" {
+    component "Сервис кампаний\n(Campaign Service)" as Campaign
+    component "Сервис финансов\n(Financial Service)" as Finance
+    
+    database "PostgreSQL\n(Source of Truth, ACID)" as PG
+    Campaign --> PG : CRUD, строгая структура
+    Finance --> PG : Транзакции, балансы
+}
+
+package "Hot Path (Аукцион)" {
+    component "Сервис ставок\n(Bidding Service)" as Bidding
+    database "Redis\n(In-Memory, Read Model)" as Redis
+    queue "Kafka\n(CDC, события)" as Kafka
+    
+    Bidding --> Redis : Чтение ставок, INCR (мс)
+    Bidding <-- Kafka : Обновления конфигураций (async)
+}
+
+package "Аналитика и Статистика" {
+    component "Сервис статистики" as Stats
+    component "Сервис аналитики" as Analytics
+    
+    database "ClickHouse / OLAP\n(Колоночная БД)" as OLAP
+    Stats --> OLAP : Пакетная запись, агрегация
+    Analytics --> OLAP : Тяжелые отчеты, срезы
+}
+
+Kafka --> Redis : Read Model Sync (CDC)
+Kafka --> OLAP : Event Sourcing
+
+note bottom of Redis
+  Не является Source of Truth.
+  Полностью восстанавливается из PG/Kafka.
+end note
+
+note bottom of PG
+  В Hot Path нет синхронных запросов к PG!
+end note
+@enduml

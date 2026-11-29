@@ -1,0 +1,41 @@
+@startuml Caching-Sequence
+!theme plain
+title Стратегия кеширования (Инвалидация, Чтение, Прогрев)
+
+actor "Рекламодатель" as Adv
+participant "Campaign Service" as Camp
+participant "PostgreSQL" as PG
+participant "Debezium (CDC)" as CDC
+participant "Kafka" as Kafka
+participant "Bidding Service" as Bidding
+participant "Redis Cluster" as Redis
+participant "Local C++ Cache" as Local
+participant "Ad Server" as AdServer
+
+== 1. Инвалидация (Обновление) ==
+Adv -> Camp : Меняет ставку
+Camp -> PG : Запись (Source of Truth)
+PG -> CDC : Чтение WAL (Журнал изменений)
+CDC -> Kafka : Публикация события
+Kafka -> Bidding : Read Model Sync
+Bidding -> Redis : Обновление ключа (bid:group:{id})
+note right of Redis
+  TTL = 1 час (страховка)
+  Инвалидация = Event-driven (CDC)
+end note
+
+== 2. Чтение (Hot Path) ==
+AdServer -> Bidding : gRPC Evaluate
+Bidding -> Redis : HGET bid:group:{id}
+alt Redis недоступен (L2 деградация)
+    Bidding -> Local : Чтение локального снапшота
+end
+
+== 3. Прогрев (Cache Warming) ==
+note over Bidding, Redis
+  При старте инстанса:
+  1. Bidding читает PG (Read Replica)
+  2. Заполняет Redis
+  3. Сохраняет снапшот в Local C++
+end note
+@enduml

@@ -1,0 +1,51 @@
+@startuml Scaling-Strategy
+!theme plain
+title Стратегия масштабирования (Репликация, Шардирование, CQRS)
+
+package "Репликация PostgreSQL" {
+    database "PG Master" as PGMaster
+    database "PG Slave (Read Replica)" as PGSlave
+    
+    PGMaster -down-> PGSlave : Репликация (WAL)
+}
+
+package "CQRS: Команды (Запись)" {
+    actor "Рекламодатель" as Adv
+    component "API Gateway (Kong)" as Kong
+    component "Campaign Service" as Camp
+    
+    Adv --> Kong : PUT /bids
+    Kong --> Camp : REST API
+    Camp --> PGMaster : Write (ACID)
+}
+
+package "CQRS: Запросы (Чтение)" {
+    component "Ad Server" as AdServer
+    component "Bidding Service" as Bidding
+    database "Redis Cluster" as Redis
+    
+    AdServer --> Bidding : gRPC Evaluate
+    Bidding --> Redis : Read (Ставки, таргетинг)
+}
+
+package "Шардирование данных" {
+    database "Kafka Topic" as Kafka
+    database "Redis Shard 1" as R1
+    database "Redis Shard 2" as R2
+    
+    note right of Kafka
+      Партиционирование по:
+      - request_id (bid-decisions)
+      - ad_group_id (pacing)
+    end note
+    
+    note bottom of Redis
+      Шардирование по ad_group_id
+      Master-Replica внутри шарда
+    end note
+}
+
+PGSlave <.. Bidding : Чтение для прогрева кеша (фоново)
+Camp --> Kafka : CDC (Debezium)
+Kafka --> Redis : Синхронизация Read Model
+@enduml

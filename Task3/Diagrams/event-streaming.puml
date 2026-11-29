@@ -1,0 +1,56 @@
+@startuml Event-Streaming
+!theme plain
+title Архитектура потоковой обработки событий (Kafka)
+
+package "Producers (Писатели)" {
+    component "Bidding Service" as Bidding
+    component "Delivery Service" as Delivery
+    component "DSP Gateway" as DSPGW
+    component "Debezium (CDC)" as Debezium
+}
+
+package "Kafka Topics (Event Bus)" {
+    queue "bid.decisions\n(Avro)" as TopicBid
+    queue "events.impressions\n(Avro)" as TopicImp
+    queue "events.clicks\n(Avro)" as TopicClick
+    queue "campaign.events\n(Avro, Compacted)" as TopicCamp
+    queue "win-notice\n(JSON)" as TopicWin
+    queue "DLQ\n(JSON)" as TopicDLQ
+}
+
+package "Consumer Groups (Читатели)" {
+    component "Statistics Group" as Stats
+    component "Analytics Group" as Analytics
+    component "Financial Recon Group" as Finance
+    component "Bidding Read Model Sync" as ReadModel
+    component "Antifraud Group" as Antifraud
+}
+
+Bidding --> TopicBid : Write
+Delivery --> TopicImp : Write
+Delivery --> TopicClick : Write
+Debezium --> TopicCamp : Write
+DSPGW --> TopicWin : Write
+DSPGW --> TopicDLQ : Write (битые запросы)
+
+TopicBid --> Stats : Read
+TopicBid --> Analytics : Read
+TopicBid --> Finance : Read (сверка)
+
+TopicImp --> Finance : Read (списание)
+TopicImp --> Antifraud : Read
+TopicClick --> Antifraud : Read
+
+TopicCamp --> ReadModel : Read (обновление Redis)
+
+note right of TopicCamp
+  Log Compaction:
+  Храним только последнее
+  состояние по ключу.
+end note
+
+note bottom of TopicBid
+  Retention: 7-30 дней
+  At-least-once delivery
+end note
+@enduml
