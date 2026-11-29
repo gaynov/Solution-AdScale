@@ -1,0 +1,71 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_LEFT_RIGHT()
+
+title C4 Component Diagram — Bidding Service (TO-BE)
+
+' Внешние системы и контейнеры
+System_Ext(adserver, "Ad Server", "Вызывает Evaluate на каждый аукцион")
+System_Ext(financial, "Financial Service", "Сверка фактического расхода бюджета")
+System_Ext(debezium, "Debezium", "CDC из PostgreSQL")
+ContainerDb_Ext(redis, "Redis", "RESP", "Read model: ставки, таргетинг, pacing, частотные счётчики")
+ContainerDb_Ext(postgres, "PostgreSQL", "JDBC", "Источник истины (read replica для фоновой синхронизации)")
+ContainerQueue_Ext(kafka, "Kafka", "Event bus", "bid.decided, pacing-state, config-updated")
+
+' Границы сервиса
+Container_Boundary(bidding, "Bidding Service (Go + C++)") {
+    Component(grpcApi, "gRPC API", "Go", "Evaluate / BatchEvaluate — hot path, deadline propagation")
+    Component(adminApi, "Admin REST API", "Go", "Управление ставками, pacing, правилами аукциона")
+    Component(auctionEngine, "Auction Engine", "C++", "Взвешивание ставок, бизнес-правила, выбор победителя")
+    Component(pacingManager, "Pacing Manager", "Go/C++", "Локальный расчёт расхода бюджета, частотные ограничения")
+    Component(readModelSync, "Read Model Sync", "Go", "Консьюмер CDC/Kafka, обновление Redis")
+    Component(kafkaProducer, "Kafka Producer", "Go", "Публикация bid.decided, pacing-state")
+    Component(finReconClient, "Financial Reconciliation Client", "Go", "Периодическая сверка с Financial Service")
+    Component(localSnapshot, "Local Snapshot Cache", "C++", "Fallback L2: минимальная конфигурация при недоступности Redis")
+    Component(redisClient, "Redis Client", "Go", "Чтение read model, INCR частотных счётчиков")
+}
+
+' Связи
+Rel(adserver, grpcApi, "Evaluate / BatchEvaluate", "gRPC")
+Rel(adminApi, postgres, "Валидация и запись изменений", "JDBC")
+Rel(adminApi, redisClient, "Инвалидация ключей", "RESP")
+Rel(adminApi, kafkaProducer, "Публикация config-updated", "Kafka")
+Rel(grpcApi, auctionEngine, "Передаёт кандидатов и контекст", "Internal call")
+Rel(auctionEngine, redisClient, "Чтение ставок, таргетинга, pacing, freq", "RESP")
+Rel(auctionEngine, pacingManager, "Применение pacing и freq caps", "Internal call")
+Rel(auctionEngine, localSnapshot, "Fallback при недоступности Redis", "Internal call")
+Rel(pacingManager, kafkaProducer, "Снимок pacing-state", "Kafka")
+Rel(auctionEngine, kafkaProducer, "Решение аукциона (bid.decided)", "Kafka")
+Rel(debezium, kafka, "Публикация CDC-событий", "Kafka")
+Rel(kafka, readModelSync, "CDC-события", "Kafka")
+Rel(readModelSync, redisClient, "Обновление read model", "RESP")
+Rel(finReconClient, financial, "Периодическая сверка расхода", "gRPC")
+Rel(finReconClient, postgres, "Чтение фактического расхода", "JDBC")
+Rel(finReconClient, pacingManager, "Корректировка pacing", "Internal call")
+Rel(redisClient, redis, "Чтение/запись", "RESP")
+Rel(kafkaProducer, kafka, "Публикация событий", "Kafka")
+
+' Layout hints
+Lay_D(grpcApi, auctionEngine)
+Lay_R(auctionEngine, redisClient)
+Lay_D(auctionEngine, pacingManager)
+Lay_D(pacingManager, kafkaProducer)
+Lay_R(readModelSync, redisClient)
+Lay_D(adminApi, postgres)
+Lay_R(adminApi, kafkaProducer)
+Lay_D(finReconClient, financial)
+
+note right of auctionEngine
+  **Hot path SLA ≤ 80 мс**
+  Никаких синхронных вызовов PostgreSQL.
+  Только Redis / in-memory.
+end note
+
+note bottom of localSnapshot
+  **L2 деградация**
+  При недоступности Redis — минимальная конфигурация.
+end note
+
+@enduml

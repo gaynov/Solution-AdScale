@@ -1,0 +1,35 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Sequence.puml
+
+title Sequence — Синхронизация конфигурации (CDC → Redis)
+
+Person(advertiser, "Рекламодатель")
+Container(dashboard, "Advertiser Dashboard", "Node.js")
+ContainerDb(postgres, "PostgreSQL", "Источник истины")
+System_Ext(debezium, "Debezium", "CDC")
+ContainerQueue(kafka, "Kafka", "Event bus")
+Container(biddingSync, "Bidding Read Model Sync", "Go")
+ContainerDb(redis, "Redis", "Read model")
+Container(biddingAdmin, "Bidding Admin REST API", "Go")
+
+Rel(advertiser, dashboard, "Меняет ставку/правила", "HTTPS")
+Rel(dashboard, biddingAdmin, "PUT /api/v1/ad-groups/{id}/bids", "REST")
+Rel(biddingAdmin, postgres, "Валидация и запись", "JDBC")
+Rel(postgres, debezium, "Журнал изменений (WAL)", "CDC")
+Rel(debezium, kafka, "Публикация изменения", "Kafka")
+Rel(kafka, biddingSync, "Чтение CDC-события", "Kafka")
+Rel(biddingSync, redis, "Обновление read model", "RESP")
+Rel(biddingAdmin, redis, "Инвалидация ключей", "RESP")
+Rel(biddingAdmin, kafka, "Publish bidding.config-updated", "Kafka")
+
+note right of debezium
+  Задержка 1–2 секунды.
+  Аукцион не ждёт.
+end note
+
+note right of redis
+  Read model обновляется
+  event-driven.
+end note
+
+@enduml

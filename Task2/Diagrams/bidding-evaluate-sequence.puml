@@ -1,0 +1,36 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Sequence.puml
+
+title Sequence — Bidding Service Evaluate (детально)
+
+Container(adserver, "Ad Server", "C++/Go")
+Container(biddingApi, "Bidding gRPC API", "Go")
+Container(auctionEngine, "Auction Engine", "C++")
+Container(pacingManager, "Pacing Manager", "Go/C++")
+ContainerDb(redis, "Redis", "Read model")
+ContainerQueue(kafka, "Kafka", "Event bus")
+Container(financial, "Financial Service", "Go")
+
+Rel(adserver, biddingApi, "Evaluate(EvaluateRequest)", "gRPC")
+Rel(biddingApi, auctionEngine, "Передаёт кандидатов и контекст", "Internal call")
+Rel(auctionEngine, redis, "HGET bid:group:{id}, targeting, budget:state, freq", "RESP")
+Rel(auctionEngine, pacingManager, "Применение pacing и freq caps", "Internal call")
+Rel(auctionEngine, biddingApi, "ScoredBid[] + winner", "Internal call")
+Rel(biddingApi, kafka, "Publish bid.decided (async)", "Kafka")
+Rel(biddingApi, adserver, "EvaluateResponse", "gRPC")
+Rel(pacingManager, kafka, "Publish pacing-state (periodic)", "Kafka")
+Rel(pacingManager, financial, "Periodic reconciliation", "gRPC")
+
+note right of auctionEngine
+  Hot path: только Redis/in-memory.
+  Никаких синхронных вызовов PostgreSQL.
+  Бюджет времени: 80 мс.
+end note
+
+note right of biddingApi
+  Идемпотентность по request_id
+  на стороне Ad Server.
+  Ретраев нет.
+end note
+
+@enduml

@@ -1,0 +1,49 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_LEFT_RIGHT()
+
+title C4 Component Diagram — DSP Gateway (Envoy, TO-BE)
+
+System_Ext(dsp, "DSP-партнёр", "Отправляет bid-requests по OpenRTB 2.6")
+System_Ext(adserver, "Ad Server", "Обрабатывает аукцион")
+System_Ext(bidding, "Bidding Service", "Батч-оценка (canary)")
+ContainerQueue_Ext(kafka, "Kafka", "Event bus", "win-notice, DLQ")
+ContainerDb_Ext(redis, "Redis", "Rate limit service", "Счётчики лимитов")
+
+Container_Boundary(dspgw, "DSP Gateway (Envoy)") {
+    Component(tlsTerm, "TLS Termination", "Envoy", "mTLS для tier-1, TLS для остальных")
+    Component(auth, "Auth Filter", "Envoy / Lua", "mTLS / API-key + HMAC, IP allowlist")
+    Component(validator, "OpenRTB Validator", "Envoy / Lua", "JSON Schema OpenRTB 2.6, x-openrtb-version")
+    Component(rateLimiter, "Rate Limiter", "Envoy + RLS", "Асинхронный token bucket, локальный кеш ~1 с")
+    Component(router, "Router", "Envoy", "Canary-веса, priority clusters (tier-1/tier-2)")
+    Component(circuitBreaker, "Circuit Breaker / Outlier Detection", "Envoy", "Connection limits, 5xx/p99 ejection, half-open")
+    Component(dlq, "DLQ Producer", "Envoy / Lua", "Битые запросы в DLQ-топик")
+    Component(metrics, "Metrics & Tracing", "Envoy + OTel", "RED-метрики, tmax violations, tail-sampling")
+}
+
+Rel(dsp, tlsTerm, "POST /openrtb2/auction", "HTTPS")
+Rel(tlsTerm, auth, "Проверка идентичности", "Internal")
+Rel(auth, validator, "Валидация контракта", "Internal")
+Rel(validator, rateLimiter, "Проверка лимитов", "Internal")
+Rel(rateLimiter, router, "Маршрутизация", "Internal")
+Rel(router, circuitBreaker, "Вызов upstream", "HTTP/gRPC")
+Rel(circuitBreaker, adserver, "bid-request (sync)", "HTTP/gRPC")
+Rel(circuitBreaker, bidding, "BatchEvaluate (canary)", "gRPC")
+Rel(validator, dlq, "Невалидный запрос", "Kafka")
+Rel(router, kafka, "win-notice", "Kafka")
+Rel(rateLimiter, redis, "Асинхронная проверка лимитов", "Redis")
+Rel(metrics, dsp, "Метрики и трейсы", "OTel")
+
+note right of circuitBreaker
+  **Ретраев нет (max_retries: 0)**
+  При размыкании — no-bid (204) или house-ad.
+end note
+
+note bottom of rateLimiter
+  **Локальный кеш решений ~1 с**
+  Нулевая сетевая задержка на hot path.
+end note
+
+@enduml

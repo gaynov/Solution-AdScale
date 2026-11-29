@@ -1,0 +1,36 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Sequence.puml
+
+title Sequence — Auction Hot Path (DSP → Ad Server → Bidding → Delivery)
+
+Person_Ext(dsp, "DSP-партнёр")
+Container(dspgw, "DSP Gateway", "Envoy")
+Container(adserver, "Ad Server", "C++/Go")
+Container(bidding, "Bidding Service", "Go + C++")
+ContainerDb(redis, "Redis", "Read model")
+Container(delivery, "Delivery Service", "Node.js")
+ContainerQueue(kafka, "Kafka", "Event bus")
+
+Rel(dsp, dspgw, "POST /openrtb2/auction (OpenRTB 2.6)", "HTTPS")
+Rel(dspgw, adserver, "bid-request (sync, deadline=tmax)", "HTTP/gRPC")
+Rel(adserver, bidding, "Evaluate (gRPC, deadline ≤ 80 мс)", "gRPC")
+Rel(bidding, redis, "Чтение ставок, таргетинга, pacing, freq", "RESP")
+Rel(bidding, kafka, "Publish bid.decided (async)", "Kafka")
+Rel(adserver, delivery, "Формирование разметки победителя", "Internal")
+Rel(delivery, dspgw, "Bid response (HTML/JS или OpenRTB)", "HTTPS")
+Rel(dspgw, dsp, "Bid response (OpenRTB)", "HTTPS")
+
+note right of bidding
+  При недоступности Bidding:
+  Ad Server применяет fallback:
+  house-ad / кеш ставки / no-bid.
+  Ретраев нет.
+end note
+
+note right of dspgw
+  Валидация OpenRTB, auth, rate limit,
+  circuit breaker. При breaker open —
+  no-bid (204).
+end note
+
+@enduml
